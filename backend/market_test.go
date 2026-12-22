@@ -182,6 +182,35 @@ func TestMarketplace(t *testing.T) {
 	check(call(buyer, photoPath, ""), 200)
 	check(call(s1, photoPath, ""), 200)
 	check(call(buyer, "requests/4/accept", fmt.Sprintf(`{"offerId":%d,"price":51000,"terms":"Ready","revision":0}`, changed.ID)), 409)
+	seller, outsider := users[winner.idx+1], users[loser.idx+1]
+	const order = "requests/1/order"
+	const method = `{"action":"method","value":"Bank transfer"}`
+	const review = `{"action":"review","stars":5,"value":"Great!"}`
+	check(call(outsider, order, method), 403)
+	check(call(seller, order, method), 403)
+	check(call(buyer, order, review), 400)
+	check(call(buyer, order, method), 200)
+	check(call(buyer, order, `{"action":"issue","value":"Wrong item"}`), 200)
+	check(call(seller, order, `{"action":"resolve"}`), 403)
+	check(call(seller, order, `{"action":"paid"}`), 409)
+	check(call(buyer, order, `{"action":"resolve"}`), 200)
+	check(call(buyer, order, `{"action":"paid"}`), 403)
+	check(call(seller, order, `{"action":"paid"}`), 200)
+	check(call(buyer, order, `{"action":"receive"}`), 403)
+	check(call(seller, order, `{"action":"ship","value":"Picked up"}`), 200)
+	check(call(buyer, order, `{"action":"receive"}`), 200)
+	check(call(buyer, order, review), 200)
+	check(call(buyer, order, review), 400)
+	check(call(seller, order, review), 200)
+	if !strings.Contains(check(call(buyer, "requests?scope=orders", ""), 200), "Completed") || strings.Contains(check(call(outsider, "requests?scope=orders", ""), 200), "Completed") {
+		t.Fatal("order visibility")
+	}
+	if strings.Contains(check(call(outsider, "center", ""), 200), "Private text") {
+		t.Fatal("center leaked message")
+	}
+	if !strings.Contains(check(call(seller, "center", ""), 200), "Your offer was accepted") {
+		t.Fatal("missing alert")
+	}
 	var count int
 	if e = pool.QueryRow(ctx, "SELECT count(*) FROM orders").Scan(&count); e != nil || count != 1 {
 		t.Fatal(count, e)

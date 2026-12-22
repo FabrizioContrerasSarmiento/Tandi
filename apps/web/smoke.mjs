@@ -25,6 +25,7 @@ async function account(name, width) {
   await page.goto(origin);
   await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
   await page.waitForLoadState("networkidle");
+  await page.locator(".campaign").evaluate((img) => img.decode());
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -72,8 +73,26 @@ try {
     .click();
 
   await buyer.getByText("Waiting for the first offer.").waitFor();
+  await button(seller, "My profile");
+  await button(seller, "Edit profile");
+  await fill(seller, "bio", "Tandi seller");
+  await upload(seller);
+  await button(seller, "Save profile");
+  await seller.getByText("Profile saved.").waitFor();
+  await button(seller, "My profile");
+  await seller.locator(".person img").evaluate((img) => img.decode());
+  await button(seller, "Close");
   await button(seller, "Explore requests");
   await seller.getByRole("searchbox").fill(item);
+  await button(seller, "Save search");
+  await seller.getByText("Search saved.").waitFor();
+  await button(seller, "Saved searches");
+  await seller.locator("dialog button").filter({ hasText: item }).click();
+  const card = seller.locator("article").filter({ hasText: item });
+  await card.getByLabel("Save favorite").click();
+  await button(seller, "My activity");
+  await button(seller, "Favorites");
+  await card.getByLabel("Remove favorite").waitFor();
   await seller
     .locator("article")
     .filter({ hasText: item })
@@ -90,10 +109,29 @@ try {
     .locator("dialog")
     .getByRole("button", { name: "Refresh" })
     .click();
-  await buyer.locator(".quote img").evaluate((img) => img.decode());
+  await buyer.locator(".quote .gallery img").evaluate((img) => img.decode());
+  await button(buyer, "Make counteroffer");
+  await fill(buyer, "amount", "475");
+  await button(buyer, "Send counteroffer");
+  await buyer.getByText("Counteroffer sent.").waitFor();
+  await button(seller, "Notifications, 1 unread");
+  await seller
+    .locator(".thread")
+    .filter({ hasText: "New counteroffer" })
+    .click();
+  await button(seller, "Agree to price");
+  await seller.getByText(/Price updated/).waitFor();
+  await button(seller, "Close");
+  await buyer
+    .locator("dialog")
+    .getByRole("button", { name: "Refresh" })
+    .click();
+  await buyer.locator(".quote strong").filter({ hasText: "$475" }).waitFor();
   await button(buyer, "Review offer");
   await button(buyer, "Accept offer");
   await buyer.getByText("Private messages").waitFor();
+  await button(buyer, "Cash");
+  await buyer.getByText(/Pay the seller directly/).waitFor();
   await fill(buyer, "body", "Tomorrow works for me");
   await button(buyer, "Send message");
   await buyer.getByText("Tomorrow works for me").waitFor();
@@ -113,11 +151,28 @@ try {
   await buyer.getByText("Confirmed", { exact: true }).waitFor();
 
   await seller.getByRole("button", { name: "Messages, 0 unread" }).waitFor();
+  await button(seller, "Messages, 0 unread");
+  await seller.locator(".thread").filter({ hasText: item }).click();
+  await button(seller, "View order");
+  seller.on("dialog", (d) => d.accept());
+  await button(seller, "Confirm payment received");
+  await seller.getByText("Payment confirmed").waitFor();
+  await fill(seller, "tracking", "Picked up");
+  await button(seller, "Share delivery update");
+  buyer.on("dialog", (d) => d.accept());
+  await button(buyer, "Confirm delivery");
+  await buyer.locator("select[name=stars]").selectOption("5");
+  await fill(buyer, "comment", "Great service");
+  await button(buyer, "Publish review");
+  await buyer.getByText("Review published", { exact: true }).waitFor();
+  await button(buyer, "Seller");
+  await buyer.getByText("Great service").waitFor();
+  await button(seller, "Close");
   await button(seller, "Sign out");
   await seller.getByRole("button", { name: "Sign in", exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: desktop + mobile, two sessions, request → offer → order → private message → logout",
+    "PASS: profiles, favorites, searches, counteroffer, notifications, order, chat, manual payment, delivery and review",
   );
 } catch (e) {
   console.error(errors);

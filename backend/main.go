@@ -67,7 +67,7 @@ func (a *app) routes() http.Handler {
 				return
 			}
 			limit := int64(16384)
-			if pattern == "POST /api/requests" || pattern == "POST /api/requests/{id}/offers" {
+			if pattern == "POST /api/profile" || pattern == "POST /api/requests" || pattern == "POST /api/requests/{id}/offers" {
 				limit = 3 << 20
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -97,6 +97,16 @@ func (a *app) routes() http.Handler {
 			respond(w, data, err)
 		})
 	}
+	register("GET /api/people/{id}", false, a.person)
+	register("GET /api/people/{id}/avatar", false, a.avatar)
+	register("POST /api/profile", true, a.editProfile)
+	register("POST /api/requests/{id}/favorite", true, a.favorite)
+	register("GET /api/searches", true, a.searches)
+	register("POST /api/searches", true, a.searches)
+	register("GET /api/center", true, a.center)
+	register("POST /api/center", true, a.center)
+	register("POST /api/requests/{id}/negotiate", true, a.negotiate)
+	register("POST /api/requests/{id}/order", true, a.orderAction)
 	register("GET /api/inbox", true, a.inbox)
 	register("POST /api/requests/{id}/read", true, a.read)
 	register("GET /api/requests/{id}/photos/{slot}", false, a.photo)

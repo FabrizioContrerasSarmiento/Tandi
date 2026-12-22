@@ -23,6 +23,8 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-local_tandi_only}
       PGSSLMODE: disable
       APP_ORIGIN: http://localhost:3000
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_ACCOUNTS: ${STRIPE_ACCOUNTS:-}
     depends_on:
       db:
         condition: service_healthy

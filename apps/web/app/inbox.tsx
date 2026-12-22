@@ -1,97 +1,183 @@
 import { useEffect, useState } from "react";
-import { Bell } from "lucide-react";
-import { api } from "./api";
+import { Bell, MessagesSquare, ChevronRight } from "lucide-react";
+import { api, errorText } from "./api";
 import { Modal } from "./forms";
-type Thread = {
-  id: number;
-  title: string;
-  sender: string;
-  count: number;
-  last: number;
+import Detail from "./detail";
+type Center = {
+  events: {
+    id: number;
+    request: number;
+    title: string;
+    event: string;
+    seen: boolean;
+  }[];
+  chats: {
+    id: number;
+    title: string;
+    name: string;
+    preview: string;
+    unread: number;
+  }[];
 };
 export function Inbox({
-  open,
   flash,
+  open,
 }: {
+  flash: (s: string) => void;
   open: (id: number) => void;
-  flash: (text: string) => void;
 }) {
-  const [items, set] = useState<Thread[]>([]);
-  const [visible, toggle] = useState(false);
-  const [failed, fail] = useState(false);
+  const [data, set] = useState<Center>({ events: [], chats: [] });
+  const [panel, show] = useState<"Messages" | "Notifications" | number>();
+  const [error, warn] = useState("");
   useEffect(() => {
-    let latest = 0;
     let live = true,
-      sequence = 0;
-    async function refresh() {
+      seq = 0,
+      last = 0,
+      count = 0;
+    async function load() {
       if (document.hidden) return;
-      const seq = ++sequence;
+      const n = ++seq;
       try {
-        const threads = await api<Thread[]>("inbox");
-        if (live && seq === sequence) {
-          const newest = threads[0];
-          if (
-            newest &&
-            newest.last > latest &&
-            !document.querySelector("dialog[open]")
-          ) {
-            flash("New message from " + newest.sender);
-          }
-          latest = Math.max(latest, newest?.last ?? 0);
-          set(threads);
-          fail(false);
+        const d = await api<Center>("center");
+        if (!live || n !== seq) return;
+        const event = d.events[0],
+          chat = d.chats.find((c) => c.unread),
+          unread = d.chats.reduce((n, c) => n + c.unread, 0);
+        if (!document.querySelector("dialog[open]")) {
+          if (chat && unread > count) flash("New message from " + chat.name);
+          else if (event && !event.seen && event.id > last)
+            flash(event.event + " · " + event.title);
         }
-      } catch {
-        if (live && seq === sequence) fail(true);
+        last = event?.id || 0;
+        count = unread;
+        set(d);
+        warn("");
+      } catch (e) {
+        if (live) warn(errorText(e));
       }
     }
-    refresh();
-    const timer = setInterval(refresh, 5000);
-    window.addEventListener("messages-read", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    load();
+    const timer = setInterval(load, 5000);
+    window.addEventListener("messages-read", load);
+    document.addEventListener("visibilitychange", load);
     return () => {
       live = false;
       clearInterval(timer);
-      window.removeEventListener("messages-read", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("messages-read", load);
+      document.removeEventListener("visibilitychange", load);
     };
   }, [flash]);
-  const count = items.reduce((n, t) => n + t.count, 0);
+  const messages = data.chats.reduce((n, c) => n + c.unread, 0),
+    alerts = data.events.filter((e) => !e.seen).length;
+  async function mark() {
+    try {
+      await api("center", { through: data.events[0].id });
+      window.dispatchEvent(new Event("messages-read"));
+    } catch (e) {
+      warn(errorText(e));
+    }
+  }
   return (
     <>
-      <button
-        className="bell"
-        aria-label={"Messages, " + count + " unread"}
-        title="Unread messages"
-        onClick={() => toggle(true)}
-      >
-        <Bell size={20} />
-        <span aria-live="polite">{count > 0 && <b>{count}</b>}</span>
-      </button>
-      {visible && (
-        <Modal title="Unread messages" close={() => toggle(false)}>
-          {failed ? (
-            <p role="alert">Unable to refresh. Retrying…</p>
+      {(
+        [
+          ["Messages", MessagesSquare, messages],
+          ["Notifications", Bell, alerts],
+        ] as const
+      ).map(([title, Icon, n]) => (
+        <button
+          key={title}
+          className="bell"
+          title={title}
+          aria-label={title + ", " + n + " unread"}
+          onClick={() => show(title)}
+        >
+          <Icon size={19} />
+          <span aria-live="polite">{n > 0 && <b>{n > 59 ? "59+" : n}</b>}</span>
+        </button>
+      ))}
+      {typeof panel === "string" && (
+        <Modal title={panel} close={() => show(undefined)}>
+          {error && <p role="alert">{error}</p>}
+          {panel === "Messages" ? (
+            <>
+              {!data.chats.length && (
+                <p>
+                  When an offer is accepted, your private conversation will
+                  appear here.
+                </p>
+              )}
+              {data.chats.map((c) => (
+                <button
+                  key={c.id}
+                  className="thread spread"
+                  onClick={() => show(c.id)}
+                >
+                  <span>
+                    <b>{c.name}</b> · {c.title}
+                    <small className="line-clamp-2">
+                      {c.preview || "Start a conversation"}
+                    </small>
+                  </span>
+                  {c.unread ? (
+                    <b className="pill">{c.unread} new</b>
+                  ) : (
+                    <ChevronRight size={16} />
+                  )}
+                </button>
+              ))}
+            </>
           ) : (
-            !count && <p>All caught up. Find previous chats in My activity.</p>
+            <>
+              {!data.events.length && (
+                <p>Offers, counteroffers and order updates will appear here.</p>
+              )}
+              {!!alerts && (
+                <button className="link" onClick={mark}>
+                  Mark all as read
+                </button>
+              )}
+              {data.events.map((e) => (
+                <button
+                  key={e.id}
+                  className={"thread spread " + (!e.seen ? "unseen" : "")}
+                  onClick={async () => {
+                    try {
+                      await api("center", { id: e.id });
+                      window.dispatchEvent(new Event("messages-read"));
+                      show(undefined);
+                      open(e.request);
+                    } catch (e) {
+                      warn(errorText(e));
+                    }
+                  }}
+                >
+                  <span>
+                    {e.event}
+                    <small>{e.title}</small>
+                  </span>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+            </>
           )}
-          {items.map((t) => (
-            <button
-              className="thread spread"
-              key={t.id}
-              onClick={() => {
-                toggle(false);
-                open(t.id);
-              }}
-            >
-              <span>
-                {t.sender}
-                <small>{t.title}</small>
-              </span>
-              <b className="pill">{t.count} new</b>
-            </button>
-          ))}
         </Modal>
+      )}
+      {typeof panel === "number" && (
+        <Detail
+          id={panel}
+          chatOnly
+          viewOrder={() => {
+            show(undefined);
+            open(panel);
+          }}
+          back={() => show("Messages")}
+          close={() => show(undefined)}
+          signedIn
+          login={() => {}}
+          flash={flash}
+          refresh={() => {}}
+        />
       )}
     </>
   );

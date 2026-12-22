@@ -27,7 +27,13 @@ async function compress(file: File) {
   }
 }
 
-export function Photos({ existing = 0 }: { existing?: number }) {
+export function Photos({
+  existing = 0,
+  limit = 3,
+}: {
+  limit?: number;
+  existing?: number;
+}) {
   const [photos, set] = useState<string[]>([]);
   const [busy, start] = useState(false);
   const [error, warn] = useState("");
@@ -40,19 +46,19 @@ export function Photos({ existing = 0 }: { existing?: number }) {
           : existing
             ? "Replace photos"
             : "Add photos"}{" "}
-        · {photos.length}/3
+        · {photos.length}/{limit}
         <input
           aria-label="Product photos"
           type="file"
           disabled={busy}
-          multiple
+          multiple={limit > 1}
           accept="image/jpeg,image/png,image/webp"
           onChange={async (e) => {
             const files = Array.from(e.target.files || []);
             e.target.value = "";
             warn("");
-            if (files.length + photos.length > 3) {
-              warn("Choose up to three photos in total.");
+            if (files.length + photos.length > limit) {
+              warn("Choose up to " + limit + " photos.");
               return;
             }
             start(true);

@@ -3,7 +3,9 @@ import { useState, useEffect } from "react";
 import {
   Plus,
   Search,
-  Laptop,
+  Heart,
+  BookmarkPlus,
+  UserRound,
   MapPin,
   LogOut,
   Check,
@@ -22,6 +24,8 @@ import {
   type RequestItem,
 } from "./api";
 import { Auth, NewRequest } from "./forms";
+
+import { Profile, Searches } from "./profile";
 import { Inbox } from "./inbox";
 import Detail from "./detail";
 
@@ -51,38 +55,12 @@ function Hero({ post, explore }: { post: () => void; explore: () => void }) {
           </div>
           <small>Free to post. No obligation to accept an offer.</small>
         </div>
-        <div className="example">
-          <div className="line">
-            <span className="symbol">
-              <Laptop />
-            </span>
-            <div>
-              <strong>16 GB laptop</strong>
-              <small>Target budget · $500</small>
-            </div>
-            <span className="sample">Example</span>
-          </div>
-          {[
-            ["Tech Supply", 490],
-            ["Digital Hub", 465],
-            ["NextGear", 425],
-          ].map(([name, value], i) => (
-            <div key={name} className={"price-row " + (i === 2 ? "best" : "")}>
-              <span>{name}</span>
-              {i === 2 && (
-                <span className="line">
-                  <Check size={14} />
-                  Best price
-                </span>
-              )}
-              <b>{money(Number(value) * 100)}</b>
-            </div>
-          ))}
-          <div className="savings spread">
-            <b>Potential savings</b>
-            <b>$75</b>
-          </div>
-        </div>
+        <img
+          className="campaign"
+          src="/campaign"
+          alt="Headphones, a camera and sneakers around a yellow shopping bag"
+          fetchPriority="high"
+        />
       </section>
       <div className="steps">
         {(
@@ -115,11 +93,19 @@ function Hero({ post, explore }: { post: () => void; explore: () => void }) {
   );
 }
 
-function Card({ item: r, open }: { item: RequestItem; open: () => void }) {
+function Card({
+  item: r,
+  open,
+  save,
+}: {
+  item: RequestItem;
+  open: () => void;
+  save: () => void;
+}) {
   const Icon = icons[r.category];
   return (
     <article className="card">
-      <div className="spread">
+      <div className="art">
         {r.photoCount ? (
           <button className="cover" aria-label="View photos" onClick={open}>
             <img
@@ -133,24 +119,36 @@ function Card({ item: r, open }: { item: RequestItem; open: () => void }) {
             <Icon />
           </span>
         )}
+        <button
+          className="heart"
+          aria-pressed={r.saved}
+          aria-label={r.saved ? "Remove favorite" : "Save favorite"}
+          onClick={save}
+        >
+          <Heart size={20} fill={r.saved ? "currentColor" : "none"} />
+        </button>
         <span className="pill">
-          {r.won
-            ? "Your offer won"
-            : r.state === "open"
-              ? r.mine
-                ? "Your request"
-                : r.offered
-                  ? "Offer sent"
-                  : "Open request"
-              : r.state === "accepted" && !r.mine
-                ? "Not selected"
-                : r.state}
+          {r.status
+            ? r.status
+            : r.won
+              ? "Your offer won"
+              : r.state === "open"
+                ? r.mine
+                  ? "Your request"
+                  : r.offered
+                    ? "Offer sent"
+                    : "Open request"
+                : r.state === "accepted" && !r.mine
+                  ? "Not selected"
+                  : r.state}
         </span>
       </div>
       <small>
         {r.category} · {r.mine ? "You" : r.buyer}
       </small>
-      <h3>{r.title}</h3>
+      <h3>
+        <button onClick={open}>{r.title}</button>
+      </h3>
       <p className="line-clamp-2">{r.description}</p>
       <div className="price">
         <small>
@@ -182,6 +180,7 @@ function Card({ item: r, open }: { item: RequestItem; open: () => void }) {
 
 export default function Page() {
   const [view, setView] = useState<View>("Home");
+  const [panel, setPanel] = useState<"profile" | "searches" | null>(null);
   const [scope, setScope] = useState("buying");
   const [dialog, show] = useState<Dialog>(null);
   const [afterAuth, setAfter] = useState<Dialog>(null);
@@ -224,7 +223,14 @@ export default function Page() {
   }
   useEffect(() => {
     api<User | null>("me")
-      .then(setUser)
+      .then((u) => {
+        setUser(u);
+        const id = Number(new URLSearchParams(location.search).get("order"));
+        if (u && id > 0) {
+          show(id);
+          history.replaceState(null, "", "/");
+        }
+      })
       .catch((e) => setError(errorText(e)));
   }, []);
   useEffect(() => {
@@ -303,11 +309,12 @@ export default function Page() {
               <>
                 <Inbox flash={flash} open={show} />
                 <button
-                  className="username"
+                  className="bell"
+                  aria-label="My profile"
                   title={user.name}
-                  onClick={() => navigate("My activity")}
+                  onClick={() => setPanel("profile")}
                 >
-                  {user.name}
+                  <UserRound size={19} />
                 </button>
                 <button
                   aria-label="Sign out"
@@ -320,7 +327,11 @@ export default function Page() {
             ) : (
               <button onClick={() => show("auth")}>Sign in</button>
             )}
-            <button className="btn primary" onClick={post}>
+            <button
+              className="btn primary"
+              aria-label="Post a request"
+              onClick={post}
+            >
               <Plus size={18} />
               Post a request
             </button>
@@ -341,7 +352,7 @@ export default function Page() {
           </div>
           {activity && (
             <div className="chips">
-              {["buying", "selling"].map((s, i) => (
+              {["buying", "selling", "orders", "favorites"].map((s, i) => (
                 <button
                   key={s}
                   aria-pressed={scope === s}
@@ -350,7 +361,7 @@ export default function Page() {
                     setOffset(0);
                   }}
                 >
-                  {i ? "My offers" : "My requests"}
+                  {["My requests", "My offers", "Orders", "Favorites"][i]}
                 </button>
               ))}
             </div>
@@ -399,6 +410,33 @@ export default function Page() {
               ))}
             </div>
           )}
+          {user && (
+            <div className="savebar line">
+              {!activity && (
+                <button
+                  className="link line"
+                  onClick={async () => {
+                    try {
+                      await api("searches", {
+                        query: q,
+                        category,
+                        sorting: sort,
+                      });
+                      flash("Search saved.");
+                    } catch (e) {
+                      flash(errorText(e));
+                    }
+                  }}
+                >
+                  <BookmarkPlus size={16} />
+                  Save search
+                </button>
+              )}
+              <button className="link" onClick={() => setPanel("searches")}>
+                Saved searches
+              </button>
+            </div>
+          )}
           {error ? (
             <p role="alert" className="error">
               {error}
@@ -410,9 +448,13 @@ export default function Page() {
               <h3>
                 {q || category
                   ? "No matching requests"
-                  : activity && scope === "selling"
-                    ? "You haven’t submitted an offer yet"
-                    : "No requests yet"}
+                  : activity && scope === "orders"
+                    ? "Accepted offers appear here"
+                    : activity && scope === "favorites"
+                      ? "Save requests with the heart icon"
+                      : activity && scope === "selling"
+                        ? "You haven’t submitted an offer yet"
+                        : "No requests yet"}
               </h3>
               {q || category ? (
                 <button
@@ -441,7 +483,40 @@ export default function Page() {
           ) : (
             <div className="cards">
               {data.items.map((r) => (
-                <Card key={r.id} item={r} open={() => show(r.id)} />
+                <Card
+                  save={async () => {
+                    if (!user) {
+                      show("auth");
+                      return;
+                    }
+                    try {
+                      await api("requests/" + r.id + "/favorite", {
+                        saved: !r.saved,
+                      });
+                      flash(
+                        r.saved
+                          ? "Removed from favorites."
+                          : "Saved to favorites.",
+                      );
+                      if (activity && scope === "favorites") refresh();
+                      else
+                        setData(
+                          (old) =>
+                            old && {
+                              ...old,
+                              items: old.items.map((i) =>
+                                i.id === r.id ? { ...i, saved: !r.saved } : i,
+                              ),
+                            },
+                        );
+                    } catch (e) {
+                      flash(errorText(e));
+                    }
+                  }}
+                  key={r.id}
+                  item={r}
+                  open={() => show(r.id)}
+                />
               ))}
             </div>
           )}
@@ -473,6 +548,28 @@ export default function Page() {
           <small>Buy on your terms. · Prices in USD</small>
         </div>
       </footer>
+      {panel === "profile" && user && (
+        <Profile
+          id={user.id}
+          close={() => setPanel(null)}
+          done={(u) => {
+            setUser(u);
+            flash("Profile saved.");
+          }}
+        />
+      )}
+      {panel === "searches" && (
+        <Searches
+          close={() => setPanel(null)}
+          apply={(s) => {
+            navigate("Explore requests");
+            setQ(s.query);
+            setCategory(s.category);
+            setSort(s.sorting);
+            setPanel(null);
+          }}
+        />
+      )}
       {dialog === "auth" && (
         <Auth
           close={close}

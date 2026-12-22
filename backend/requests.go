@@ -21,6 +21,9 @@ type requestInput struct {
 }
 type listing struct {
 	requestInput
+	Status     string `json:"status"`
+	BuyerID    int64  `json:"buyerId"`
+	Saved      bool   `json:"saved"`
 	Buyer      string `json:"buyer"`
 	PhotoCount int    `json:"photoCount"`
 	ID         int64  `json:"id"`
@@ -31,13 +34,17 @@ type listing struct {
 	Won        bool   `json:"won"`
 }
 type offer struct {
-	ID         int64  `json:"id"`
-	Seller     string `json:"seller"`
-	Price      int64  `json:"price"`
-	Terms      string `json:"terms"`
-	PhotoCount int    `json:"photoCount"`
-	Revision   int64  `json:"revision"`
-	Accepted   bool   `json:"accepted"`
+	ID         int64   `json:"id"`
+	Rating     float64 `json:"rating"`
+	Avatar     bool    `json:"avatar"`
+	SellerID   int64   `json:"sellerId"`
+	Counter    int64   `json:"counter"`
+	Seller     string  `json:"seller"`
+	Price      int64   `json:"price"`
+	Terms      string  `json:"terms"`
+	PhotoCount int     `json:"photoCount"`
+	Revision   int64   `json:"revision"`
+	Accepted   bool    `json:"accepted"`
 }
 
 func valid(s string, max int) bool {
@@ -97,7 +104,8 @@ func (a *app) create(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 // Public listings include counts only. The buyer sees every quote in details.
 // A seller sees only their own quote, even after an order has been created.
 const listingSQL = `SELECT r.id,r.title,r.description,r.location,r.category,r.condition,CASE WHEN r.mode='hidden' AND r.buyer<>$1 THEN NULL ELSE r.budget END AS visible_budget,
- r.mode,u.name,cardinality(r.photos),
+ r.mode,CASE WHEN o.id IS NOT NULL AND (r.buyer=$1 OR o.offer_id=mine.id) THEN
+ CASE WHEN o.issue<>'' THEN 'Issue open' WHEN o.received AND o.paid THEN 'Completed' WHEN NOT o.paid THEN 'Awaiting payment' ELSE 'Awaiting delivery' END ELSE '' END,r.buyer,EXISTS(SELECT 1 FROM favorites WHERE owner=$1 AND request_id=r.id),u.name,cardinality(r.photos),
  r.buyer=$1, mine.id IS NOT NULL,(SELECT count(*) FROM offers WHERE request_id=r.id) AS offer_count,
  CASE WHEN o.id IS NOT NULL THEN 'accepted' WHEN r.cancelled THEN 'cancelled' ELSE 'open' END,
  COALESCE(o.offer_id=mine.id,false)
@@ -107,7 +115,7 @@ const listingSQL = `SELECT r.id,r.title,r.description,r.location,r.category,r.co
 func scanListing(row pgx.Row) (listing, error) {
 	var l listing
 	var budget *int64
-	e := row.Scan(&l.ID, &l.Title, &l.Description, &l.Location, &l.Category, &l.Condition, &budget, &l.Mode, &l.Buyer, &l.PhotoCount,
+	e := row.Scan(&l.ID, &l.Title, &l.Description, &l.Location, &l.Category, &l.Condition, &budget, &l.Mode, &l.Status, &l.BuyerID, &l.Saved, &l.Buyer, &l.PhotoCount,
 		&l.Mine, &l.Offered, &l.Count, &l.State, &l.Won)
 	if errors.Is(e, pgx.ErrNoRows) {
 		e = missing
@@ -121,11 +129,15 @@ func (a *app) list(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	q := r.URL.Query()
 	scope := q.Get("scope")
 	filter := "o.id IS NULL AND NOT r.cancelled"
-	if scope == "buying" || scope == "selling" {
+	if scope == "orders" || scope == "favorites" || scope == "buying" || scope == "selling" {
 		if uid == 0 {
 			return nil, problem{401, "Sign in to see your activity."}
 		}
-		if scope == "buying" {
+		if scope == "orders" {
+			filter = "o.id IS NOT NULL AND (r.buyer=$1 OR mine.id=o.offer_id)"
+		} else if scope == "favorites" {
+			filter = "EXISTS(SELECT 1 FROM favorites WHERE owner=$1 AND request_id=r.id)"
+		} else if scope == "buying" {
 			filter = "r.buyer=$1"
 		} else {
 			filter = "mine.id IS NOT NULL"
@@ -183,7 +195,7 @@ func (a *app) details(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	rows, e := tx.Query(ctx, `SELECT f.id,u.name,f.price,f.terms,cardinality(f.photos),f.revision,o.id IS NOT NULL FROM offers f
+	rows, e := tx.Query(ctx, `SELECT f.id,coalesce((SELECT round(avg(stars),1) FROM reviews WHERE recipient=f.seller),0)::float8,u.avatar IS NOT NULL,f.seller,coalesce(f.counter,0),u.name,f.price,f.terms,cardinality(f.photos),f.revision,o.id IS NOT NULL FROM offers f
  JOIN users u ON u.id=f.seller LEFT JOIN orders o ON o.offer_id=f.id
  WHERE f.request_id=$1 AND ($2 OR f.seller=$3) ORDER BY f.price,f.id`, id, l.Mine, uid)
 	if e != nil {
@@ -194,9 +206,12 @@ func (a *app) details(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 		return nil, e
 	}
 	var orderID int64
+	var deal purchase
 	messages := []message{}
 	if l.State == "accepted" && (l.Mine || l.Won) {
-		if e = tx.QueryRow(ctx, "SELECT id FROM orders WHERE request_id=$1", id).Scan(&orderID); e != nil {
+		deal, e = loadPurchase(r, tx, id, uid, false)
+		orderID = deal.ID
+		if e != nil {
 			return nil, e
 		}
 		rows, e = tx.Query(ctx, `SELECT m.id,u.name,m.body,m.author=$2,m.created_at FROM messages m JOIN users u ON u.id=m.author WHERE m.order_id=$1 ORDER BY m.id DESC LIMIT 100`, orderID, uid)
@@ -208,5 +223,5 @@ func (a *app) details(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 			return nil, e
 		}
 	}
-	return map[string]any{"request": l, "offers": offers, "messages": messages, "orderId": orderID}, tx.Commit(ctx)
+	return map[string]any{"request": l, "offers": offers, "messages": messages, "orderId": orderID, "deal": deal}, tx.Commit(ctx)
 }

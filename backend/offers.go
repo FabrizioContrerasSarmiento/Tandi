@@ -74,9 +74,9 @@ func (a *app) submit(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 		var offerID int64
 		e := tx.QueryRow(r.Context(), `INSERT INTO offers(request_id,seller,price,terms,photos,revision)
  SELECT $1,$2,$3,$4,$5,CASE WHEN cardinality($5::bytea[])>0 THEN 1 ELSE 0 END WHERE NOT EXISTS(SELECT 1 FROM orders WHERE request_id=$1)
- ON CONFLICT (request_id,seller) DO UPDATE SET price=excluded.price,terms=excluded.terms,
+ ON CONFLICT (request_id,seller) DO UPDATE SET counter=NULL,price=excluded.price,terms=excluded.terms,
  photos=CASE WHEN $6 THEN excluded.photos ELSE offers.photos END,
- revision=offers.revision+CASE WHEN $6 AND offers.photos<>excluded.photos THEN 1 ELSE 0 END
+ revision=offers.revision+CASE WHEN offers.counter IS NOT NULL OR $6 AND offers.photos<>excluded.photos THEN 1 ELSE 0 END
  RETURNING id`, id, uid, f.Price, strings.TrimSpace(f.Terms), photos, f.Photos != nil).Scan(&offerID)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil, closed

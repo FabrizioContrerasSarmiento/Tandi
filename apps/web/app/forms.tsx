@@ -16,7 +16,7 @@ export function Modal({
 }: {
   title: string;
   close: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -44,7 +44,7 @@ export function Form({
   secondary,
   reset = false,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   save: (data: FormData) => Promise<void>;
   label: string;
   secondary?: string;

@@ -17,6 +17,9 @@ export type RequestItem = {
   budget: number;
   mode: "strict" | "hidden" | "flexible";
   buyer: string;
+  buyerId: number;
+  status: string;
+  saved: boolean;
   photoCount: number;
   condition: string;
   state: "open" | "cancelled" | "accepted";
@@ -29,6 +32,10 @@ export type List = { items: RequestItem[]; more: boolean };
 export type Offer = {
   id: number;
   seller: string;
+  sellerId: number;
+  avatar: boolean;
+  rating: number;
+  counter: number;
   photoCount: number;
   revision: number;
   price: number;
@@ -39,6 +46,20 @@ export type Details = {
   request: RequestItem;
   offers: Offer[];
   orderId: number;
+  deal: {
+    id: number;
+    price: number;
+    method: string;
+    paid: boolean;
+    tracking: string;
+    received: boolean;
+    reviewed: boolean;
+    card: boolean;
+    issue: string;
+    reporter: number | null;
+    buyer: number;
+    seller: number;
+  };
   messages: {
     id: number;
     name: string;
