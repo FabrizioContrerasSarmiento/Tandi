@@ -34,7 +34,7 @@ func (a *app) change(r *http.Request, apply decision) (any, error) {
 	defer tx.Rollback(ctx)
 	var buyer, budget int64
 	var cancelled bool
-	e = tx.QueryRow(ctx, "SELECT buyer,budget,cancelled FROM requests WHERE id=$1 FOR UPDATE", id).Scan(&buyer, &budget, &cancelled)
+	e = tx.QueryRow(ctx, "SELECT buyer,CASE WHEN mode='strict' THEN budget ELSE 100000000 END,cancelled FROM requests WHERE id=$1 FOR UPDATE", id).Scan(&buyer, &budget, &cancelled)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, missing
 	}
@@ -53,11 +53,16 @@ func (a *app) change(r *http.Request, apply decision) (any, error) {
 
 func (a *app) submit(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	var f struct {
-		Price int64
-		Terms string
+		Price  int64
+		Terms  string
+		Photos [][]byte
 	}
 	if decode(r, &f) != nil || !valid(f.Terms, 300) || f.Price < 1 || f.Price > 100000000 {
 		return nil, invalid
+	}
+	photos, err := normalizePhotos(f.Photos)
+	if err != nil {
+		return nil, err
 	}
 	return a.change(r, func(tx pgx.Tx, id, buyer, budget int64) (any, error) {
 		if uid == buyer {
@@ -67,10 +72,12 @@ func (a *app) submit(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 			return nil, problem{400, "The price exceeds the buyer’s maximum budget."}
 		}
 		var offerID int64
-		e := tx.QueryRow(r.Context(), `INSERT INTO offers(request_id,seller,price,terms)
- SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM orders WHERE request_id=$1)
- ON CONFLICT (request_id,seller) DO UPDATE SET price=excluded.price,terms=excluded.terms
- RETURNING id`, id, uid, f.Price, strings.TrimSpace(f.Terms)).Scan(&offerID)
+		e := tx.QueryRow(r.Context(), `INSERT INTO offers(request_id,seller,price,terms,photos,revision)
+ SELECT $1,$2,$3,$4,$5,CASE WHEN cardinality($5::bytea[])>0 THEN 1 ELSE 0 END WHERE NOT EXISTS(SELECT 1 FROM orders WHERE request_id=$1)
+ ON CONFLICT (request_id,seller) DO UPDATE SET price=excluded.price,terms=excluded.terms,
+ photos=CASE WHEN $6 THEN excluded.photos ELSE offers.photos END,
+ revision=offers.revision+CASE WHEN $6 AND offers.photos<>excluded.photos THEN 1 ELSE 0 END
+ RETURNING id`, id, uid, f.Price, strings.TrimSpace(f.Terms), photos, f.Photos != nil).Scan(&offerID)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil, closed
 		}
@@ -81,8 +88,8 @@ func (a *app) submit(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 func (a *app) accept(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	// Require the exact price and terms reviewed by the buyer, even on retries.
 	var f struct {
-		OfferID, Price int64
-		Terms          string
+		OfferID, Price, Revision int64
+		Terms                    string
 	}
 	if decode(r, &f) != nil || f.OfferID < 1 || f.Price < 1 || !valid(f.Terms, 300) {
 		return nil, invalid
@@ -93,9 +100,9 @@ func (a *app) accept(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 		}
 		var orderID int64
 		e := tx.QueryRow(r.Context(), `INSERT INTO orders(request_id,offer_id)
- SELECT request_id,id FROM offers WHERE request_id=$1 AND id=$2 AND price=$3 AND terms=$4
+ SELECT request_id,id FROM offers WHERE request_id=$1 AND id=$2 AND price=$3 AND terms=$4 AND revision=$5
  ON CONFLICT(request_id) DO UPDATE SET offer_id=orders.offer_id WHERE orders.offer_id=excluded.offer_id
- RETURNING id`, id, f.OfferID, f.Price, f.Terms).Scan(&orderID)
+ RETURNING id`, id, f.OfferID, f.Price, f.Terms, f.Revision).Scan(&orderID)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil, problem{409, "The offer changed or is no longer available. Refresh and review it again."}
 		}

@@ -24,10 +24,10 @@ Compose solo expone la web por la interfaz local. Las credenciales predeterminad
 
 1. En una ventana normal, elegí **Post a request** y **Create account**. Publicá una notebook con un presupuesto de 500 USD.
 2. En una ventana de incógnito, registrá una cuenta diferente. Abrí **Explore requests**, buscá la notebook y entrá a **View request**. Ofrecé 425 USD e indicá las condiciones.
-3. Volvé a la primera ventana. Usá **Refresh** en el detalle. Seleccioná **Review offer** y después **Accept offer**.
-4. El comprador puede volver al pedido desde **My activity → My requests**. El vendedor lo encuentra en **My activity → My offers**. Los dos pueden coordinarse por el chat privado. El chat muestra los últimos 100 mensajes y se actualiza cada ocho segundos mientras está abierto.
+3. Volvé a la primera ventana. Abrí **View request** en **My requests**. Las ofertas se actualizan cada cinco segundos mientras el detalle está abierto, salvo durante la confirmación. Seleccioná **Review offer** y después **Accept offer**.
+4. El comprador puede volver al pedido desde **My activity → My requests**. El vendedor lo encuentra en **My activity → My offers**. Los dos pueden coordinarse por el chat privado. El chat muestra los últimos 100 mensajes y se actualiza cada cinco segundos mientras está abierto. La campana muestra los mensajes sin leer y permite abrir el pedido.
 
-Cualquier cuenta puede comprar y vender. Cada vendedor puede actualizar su propuesta hasta el cierre. El presupuesto es público y actúa como tope. Solo el comprador ve todas las propuestas. Las solicitudes abiertas se pueden cancelar. La aceptación registra un pedido y cierra la solicitud. **Tandi todavía no procesa pagos ni envíos.**
+Cualquier cuenta puede comprar y vender. Cada vendedor puede actualizar su propuesta hasta el cierre. En pedidos nuevos el presupuesto es flexible por defecto. **Strict** impide superar el monto y **Private** lo oculta a los vendedores sin limitar las ofertas. Las solicitudes anteriores conservan el tope estricto. Solo el comprador ve todas las propuestas. Las solicitudes abiertas se pueden cancelar. La aceptación registra un pedido y cierra la solicitud. **Tandi todavía no procesa pagos ni envíos.**
 
 ## Desarrollo sin contenedores
 
@@ -61,6 +61,10 @@ Por defecto Next.js redirige `/api/*` a `http://127.0.0.1:8080`. Para cambiar el
 Desde `backend`, ejecutá `go vet ./...` y `go test -race -count=1 ./...`. Para incluir la integración con PostgreSQL, definí `TEST_DATABASE_URL` antes de correr los tests. Se usa y elimina un esquema aislado en esa base. Sin la variable, solo corren las pruebas unitarias.
 
 Desde `apps/web`, ejecutá `npm ci` y `npm run build`. Para probar el sistema completo, iniciá los servicios con una base de pruebas y ejecutá `npx playwright install chromium` seguido de `npm run smoke`. La prueba crea dos usuarios y un pedido de prueba. Usá `TEST_ORIGIN` para cambiar la URL predeterminada.
+
+## Fotos y privacidad
+
+El nombre de perfil y las fotos del pedido son públicos. Las fotos de la oferta se comparten solo con el comprador y el autor de la propuesta. Cada formulario admite hasta tres fotos JPG, PNG o WebP de hasta 12 MB cada una. El navegador las reduce y la API las vuelve a codificar como JPEG antes de almacenarlas en PostgreSQL. Cambiar las fotos invalida cualquier confirmación pendiente de la versión anterior de la oferta.
 
 ## Alcance
 

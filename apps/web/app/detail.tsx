@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { Photos, Gallery } from "./photos";
+import { useRef, useState, useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { api, cents, errorText, money, type Details, type Offer } from "./api";
 import { Modal, Form } from "./forms";
@@ -8,12 +9,14 @@ export default function Detail({
   close,
   signedIn,
   login,
+  flash,
   refresh,
 }: {
   id: number;
   close: () => void;
   signedIn: boolean;
   login: () => void;
+  flash: (text: string) => void;
   refresh: () => void;
 }) {
   const path = "requests/" + id;
@@ -21,7 +24,43 @@ export default function Detail({
   const [error, setError] = useState("");
   const [confirm, select] = useState<Offer | "cancel" | null>(null);
   const [version, reload] = useState(0);
-  const [notice, notify] = useState("");
+  const [price, setPrice] = useState(0);
+  const chat = useRef<HTMLHeadingElement>(null);
+  const review = useRef<HTMLDivElement>(null);
+  const incoming = data?.messages.find((m) => !m.mine)?.id;
+  useEffect(() => {
+    review.current?.scrollIntoView({ block: "center" });
+  }, [confirm]);
+  useEffect(() => {
+    if (data?.orderId) chat.current?.scrollIntoView({ block: "start" });
+  }, [data?.orderId]);
+  useEffect(() => {
+    if (!incoming) return;
+    const el = document.getElementById("incoming-" + incoming);
+    if (!el) return;
+    let visible = false,
+      done = false;
+    async function read() {
+      if (!visible || document.hidden || done) return;
+      done = true;
+      try {
+        await api(path + "/read", { through: incoming });
+        window.dispatchEvent(new Event("messages-read"));
+      } catch {
+        done = false;
+      }
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      read();
+    });
+    observer.observe(el);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [incoming, path]);
   useEffect(() => {
     let live = true;
     api<Details>(path)
@@ -39,12 +78,16 @@ export default function Detail({
     };
   }, [path, version]);
   useEffect(() => {
-    if (!data?.orderId) return;
+    if (
+      !data?.orderId &&
+      !(data?.request.mine && data.request.state === "open" && !confirm)
+    )
+      return;
     const timer = setInterval(() => {
       if (!document.hidden) reload((value) => value + 1);
-    }, 8000);
+    }, 5000);
     return () => clearInterval(timer);
-  }, [data?.orderId]);
+  }, [data?.orderId, data?.request.mine, data?.request.state, confirm]);
 
   function update() {
     select(null);
@@ -69,19 +112,26 @@ export default function Detail({
           Refresh
         </button>
       </div>
+      <div className="byline">
+        <b>{Array.from(r.buyer)[0]?.toUpperCase()}</b>Requested by{" "}
+        {r.mine ? "you" : r.buyer}
+      </div>
+      <Gallery path={path} count={r.photoCount} />
       <p className="description">{r.description}</p>
       <div className="spread">
         <span>
           {r.location} · {r.condition}
         </span>
-        <b>{money(r.budget)} max</b>
+        <b>
+          {r.budget ? money(r.budget) + " · " : ""}
+          {r.mode === "strict"
+            ? "Max"
+            : r.mode === "flexible"
+              ? "Flexible"
+              : "Private budget"}
+        </b>
       </div>
       {error && <p className="error">{error}</p>}
-      {notice && (
-        <p role="status" className="notice">
-          {notice}
-        </p>
-      )}
       {r.state === "cancelled" && (
         <p className="notice">This request was cancelled.</p>
       )}
@@ -104,6 +154,16 @@ export default function Detail({
             <strong>{r.mine ? o.seller : "Your offer"}</strong>
             <strong>{money(o.price)}</strong>
           </div>
+          {r.budget > 0 && o.price > r.budget && (
+            <small className="above">
+              {money(o.price - r.budget)} over budget
+            </small>
+          )}
+          <Gallery
+            key={o.revision}
+            path={"offers/" + o.id}
+            count={o.photoCount}
+          />
           <p>{o.terms}</p>
           <div className="spread">
             {o.accepted ? (
@@ -127,7 +187,7 @@ export default function Detail({
         </button>
       )}
       {confirm && (
-        <div className="notice">
+        <div ref={review} className="notice">
           <Form
             label={
               confirm === "cancel" ? "Confirm cancellation" : "Accept offer"
@@ -137,6 +197,7 @@ export default function Detail({
               else
                 await api(path + "/accept", {
                   offerId: confirm.id,
+                  revision: confirm.revision,
                   price: confirm.price,
                   terms: confirm.terms,
                 });
@@ -176,11 +237,16 @@ export default function Detail({
               label={quote ? "Update offer" : "Submit offer"}
               save={async (f) => {
                 await api(path + "/offers", {
+                  photos:
+                    f.has("photos") || f.has("remove")
+                      ? f.getAll("photos")
+                      : undefined,
                   price: cents(f.get("price")),
                   terms: f.get("terms"),
                 });
-                notify("Offer saved to My activity.");
-                update();
+                refresh();
+                close();
+                flash(quote ? "Offer updated." : "Offer sent.");
               }}
             >
               <label>
@@ -190,11 +256,21 @@ export default function Detail({
                   type="number"
                   step="0.01"
                   min="0.01"
-                  max={r.budget / 100}
+                  max={r.mode === "strict" ? r.budget / 100 : 1000000}
+                  onChange={(e) =>
+                    setPrice(Math.round(Number(e.target.value) * 100))
+                  }
                   defaultValue={quote ? quote.price / 100 : ""}
                   required
                 />
               </label>
+              {r.budget > 0 && price > r.budget && (
+                <small className="above">
+                  {r.mode === "strict"
+                    ? "Maximum allowed is " + money(r.budget)
+                    : money(price - r.budget) + " above the buyer’s target"}
+                </small>
+              )}
               <label>
                 Delivery and terms
                 <textarea
@@ -205,6 +281,8 @@ export default function Detail({
                   required
                 />
               </label>
+              <Photos existing={quote?.photoCount} />
+              <small>Photos are visible to you and the buyer.</small>
             </Form>
           </>
         ) : (
@@ -214,13 +292,26 @@ export default function Detail({
         ))}
       {!!orderId && (
         <>
-          <h3>Private messages</h3>
+          <h3 ref={chat} style={{ scrollMarginTop: 90 }}>
+            Private messages
+          </h3>
+          <small>
+            Chat with{" "}
+            {r.mine ? offers.find((o) => o.accepted)?.seller : r.buyer}
+          </small>
           <Form
             label="Send message"
+            secondary="Send and close"
             reset
             save={async (f) => {
               await api(path + "/messages", { body: f.get("body") });
-              update();
+              if (f.has("close")) {
+                close();
+                flash("Message sent.");
+                return;
+              }
+              reload((v) => v + 1);
+              chat.current?.scrollIntoView({ block: "start" });
             }}
           >
             <label>
@@ -234,9 +325,13 @@ export default function Detail({
             </label>
           </Form>
           {messages.map((m) => (
-            <div className="quote" key={m.id}>
+            <div
+              id={"incoming-" + m.id}
+              className={m.mine ? "bubble sent" : "bubble"}
+              key={m.id}
+            >
               <small>
-                {m.mine ? "You" : m.name} ·{" "}
+                {m.mine ? "You · Sent" : m.name} ·{" "}
                 {new Date(m.created).toLocaleString()}
               </small>
               <p>{m.body}</p>

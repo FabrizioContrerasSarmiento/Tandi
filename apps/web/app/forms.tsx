@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type FormEvent,
 } from "react";
+import { Photos } from "./photos";
 import { X } from "lucide-react";
 import { api, cents, errorText, icons, type User } from "./api";
 
@@ -40,11 +41,13 @@ export function Form({
   children,
   save,
   label,
+  secondary,
   reset = false,
 }: {
   children: ReactNode;
   save: (data: FormData) => Promise<void>;
   label: string;
+  secondary?: string;
   reset?: boolean;
 }) {
   const [error, setError] = useState("");
@@ -56,7 +59,13 @@ export function Form({
     setBusy(true);
     setError("");
     try {
-      await save(new FormData(form));
+      const fields = new FormData(
+        form,
+        (event.nativeEvent as SubmitEvent).submitter,
+      );
+      if (fields.has("processing"))
+        throw Error("Wait for the photos to finish processing.");
+      await save(fields);
       if (reset) form.reset();
     } catch (e) {
       setError(errorText(e));
@@ -75,6 +84,17 @@ export function Form({
       <button className="btn primary" type="submit" disabled={busy}>
         {busy ? "Working…" : label}
       </button>
+      {secondary && (
+        <button
+          type="submit"
+          name="close"
+          value="yes"
+          className="link"
+          disabled={busy}
+        >
+          {secondary}
+        </button>
+      )}
     </form>
   );
 }
@@ -106,7 +126,7 @@ export function Auth({
       >
         {signup && (
           <label>
-            Display name
+            Public display name
             <input
               name="name"
               maxLength={60}
@@ -151,6 +171,7 @@ export function NewRequest({
   close: () => void;
   done: (id: number) => void;
 }) {
+  const [mode, setMode] = useState("flexible");
   const [category, setCategory] = useState("Electronics");
   return (
     <Modal title="Post a request" close={close}>
@@ -159,6 +180,7 @@ export function NewRequest({
         save={async (data) => {
           const { id } = await api<{ id: number }>("requests", {
             ...Object.fromEntries(data),
+            photos: data.getAll("photos"),
             budget: cents(data.get("budget")),
           });
           done(id);
@@ -187,7 +209,7 @@ export function NewRequest({
             </select>
           </label>
           <label>
-            Maximum budget (USD)
+            Budget (USD)
             <input
               name="budget"
               type="number"
@@ -228,6 +250,25 @@ export function NewRequest({
           </label>
         </div>
         <label>
+          Budget preference
+          <select
+            name="mode"
+            value={mode}
+            onChange={(e) => setMode(e.target.value)}
+          >
+            <option value="flexible">Flexible · Open to higher offers</option>
+            <option value="strict">Strict · Set a hard limit</option>
+            <option value="hidden">Private · Hide my budget</option>
+          </select>
+          <small>
+            {mode === "strict"
+              ? "Higher offers will be blocked."
+              : mode === "hidden"
+                ? "Only you see the amount. Sellers can offer any price."
+                : "Sellers can quote above your target."}
+          </small>
+        </label>
+        <label>
           Requirements
           <textarea
             name="description"
@@ -236,9 +277,10 @@ export function NewRequest({
             required
           />
         </label>
+        <Photos />
         <small>
-          Your request and budget will be public. Keep personal contact details
-          out of the listing.
+          Your name, request and photos will be public. Keep personal contact
+          details out of the listing.
         </small>
       </Form>
     </Modal>

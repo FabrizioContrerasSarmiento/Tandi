@@ -22,6 +22,7 @@ import {
   type RequestItem,
 } from "./api";
 import { Auth, NewRequest } from "./forms";
+import { Inbox } from "./inbox";
 import Detail from "./detail";
 
 type View = "Home" | "Explore requests" | "My activity";
@@ -119,9 +120,19 @@ function Card({ item: r, open }: { item: RequestItem; open: () => void }) {
   return (
     <article className="card">
       <div className="spread">
-        <span className="symbol">
-          <Icon />
-        </span>
+        {r.photoCount ? (
+          <button className="cover" aria-label="View photos" onClick={open}>
+            <img
+              loading="lazy"
+              src={"/api/requests/" + r.id + "/photos/1"}
+              alt={r.title}
+            />
+          </button>
+        ) : (
+          <span className="symbol">
+            <Icon />
+          </span>
+        )}
         <span className="pill">
           {r.won
             ? "Your offer won"
@@ -136,12 +147,20 @@ function Card({ item: r, open }: { item: RequestItem; open: () => void }) {
                 : r.state}
         </span>
       </div>
-      <small>{r.category}</small>
+      <small>
+        {r.category} · {r.mine ? "You" : r.buyer}
+      </small>
       <h3>{r.title}</h3>
       <p className="line-clamp-2">{r.description}</p>
       <div className="price">
-        <small>Target budget</small>
-        <strong>{money(r.budget)}</strong>
+        <small>
+          {r.mode === "strict"
+            ? "Maximum budget"
+            : r.mode === "hidden"
+              ? "Private budget"
+              : "Flexible budget"}
+        </small>
+        <strong>{r.budget ? money(r.budget) : "Make an offer"}</strong>
       </div>
       <small className="line">
         <MapPin size={15} />
@@ -174,6 +193,12 @@ export default function Page() {
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<List>();
   const [error, setError] = useState("");
+  const [toast, flash] = useState("");
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => flash(""), 4000);
+    return () => clearTimeout(timer);
+  }, [toast]);
   const activity = view === "My activity";
   function refresh() {
     bump((v) => v + 1);
@@ -245,6 +270,12 @@ export default function Page() {
   };
   return (
     <>
+      {toast && (
+        <div className="toast line" role="status">
+          <Check size={18} />
+          {toast}
+        </div>
+      )}
       <header>
         <div className="wrap nav">
           <button
@@ -270,6 +301,7 @@ export default function Page() {
           <div className="account">
             {user ? (
               <>
+                <Inbox flash={flash} open={show} />
                 <button
                   className="username"
                   title={user.name}
@@ -460,11 +492,12 @@ export default function Page() {
       {dialog === "new" && (
         <NewRequest
           close={close}
-          done={(id) => {
+          done={() => {
             setScope("buying");
             navigate("My activity");
             refresh();
-            show(id);
+            close();
+            flash("Request published.");
           }}
         />
       )}
@@ -478,6 +511,7 @@ export default function Page() {
             setAfter(dialog);
             show("auth");
           }}
+          flash={flash}
           refresh={refresh}
         />
       )}

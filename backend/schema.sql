@@ -38,4 +38,10 @@ CREATE TABLE IF NOT EXISTS messages (
  body text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS messages_order ON messages (order_id,id DESC);
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'strict' CHECK(mode IN ('strict','flexible','hidden'));
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS photos bytea[] NOT NULL DEFAULT '{}';
+ALTER TABLE offers ADD COLUMN IF NOT EXISTS photos bytea[] NOT NULL DEFAULT '{}';
+ALTER TABLE offers ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS read_at timestamptz;
+CREATE INDEX IF NOT EXISTS unread_messages ON messages(order_id,author,id) WHERE read_at IS NULL;
 COMMIT;

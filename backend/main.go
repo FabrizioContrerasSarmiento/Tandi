@@ -66,7 +66,11 @@ func (a *app) routes() http.Handler {
 				respond(w, nil, forbidden)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 16384)
+			limit := int64(16384)
+			if pattern == "POST /api/requests" || pattern == "POST /api/requests/{id}/offers" {
+				limit = 3 << 20
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 			defer cancel()
 			r = r.WithContext(ctx)
@@ -84,9 +88,19 @@ func (a *app) routes() http.Handler {
 			if err == nil && c.MaxAge != 0 {
 				http.SetCookie(w, c)
 			}
+			if photo, ok := data.([]byte); ok && err == nil {
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Write(photo)
+				return
+			}
 			respond(w, data, err)
 		})
 	}
+	register("GET /api/inbox", true, a.inbox)
+	register("POST /api/requests/{id}/read", true, a.read)
+	register("GET /api/requests/{id}/photos/{slot}", false, a.photo)
+	register("GET /api/offers/{id}/photos/{slot}", true, a.photo)
 	register("GET /api/me", false, a.me)
 	register("POST /api/register", false, a.auth)
 	register("POST /api/login", false, a.auth)

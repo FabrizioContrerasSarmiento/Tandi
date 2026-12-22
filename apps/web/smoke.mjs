@@ -51,40 +51,68 @@ try {
   await fill(buyer, "budget", "500.15");
   await fill(buyer, "location", "CABA");
   await fill(buyer, "description", "16 GB RAM");
+  const upload = async (page) => {
+    const buffer = await page.evaluate(
+      () => document.createElement("canvas").toDataURL().split(",")[1],
+    );
+    await page.locator("input[type=file]").setInputFiles({
+      name: "sample.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(buffer, "base64"),
+    });
+    await page.getByAltText("Preview").waitFor();
+  };
+  await upload(buyer);
   await button(buyer, "Publish request");
+  await buyer.getByText("Request published.").waitFor();
+  await buyer
+    .locator("article")
+    .filter({ hasText: item })
+    .getByText("View request")
+    .click();
+
   await buyer.getByText("Waiting for the first offer.").waitFor();
   await button(seller, "Explore requests");
   await seller.getByRole("searchbox").fill(item);
   await seller
     .locator("article")
     .filter({ hasText: item })
-    .getByRole("button")
+    .getByRole("button", { name: "View request" })
     .click();
-  await fill(seller, "price", "451.20");
+  await seller.getByText("Requested by Buyer").waitFor();
+  await seller.getByAltText("Product photo 1").evaluate((img) => img.decode());
+  await upload(seller);
+  await fill(seller, "price", "550.15");
   await fill(seller, "terms", "Pickup tomorrow");
   await button(seller, "Submit offer");
-  await seller.getByText("Offer saved to My activity.").waitFor();
+  await seller.getByText("Offer sent.").waitFor();
   await buyer
     .locator("dialog")
     .getByRole("button", { name: "Refresh" })
     .click();
+  await buyer.locator(".quote img").evaluate((img) => img.decode());
   await button(buyer, "Review offer");
   await button(buyer, "Accept offer");
   await buyer.getByText("Private messages").waitFor();
   await fill(buyer, "body", "Tomorrow works for me");
   await button(buyer, "Send message");
   await buyer.getByText("Tomorrow works for me").waitFor();
-  await seller.reload();
-  await button(seller, "My activity");
-  await button(seller, "My offers");
-  await button(seller, "View order");
+  assert.equal(await buyer.locator("textarea[name=body]").inputValue(), "");
+  await button(seller, "Messages, 1 unread");
+  await seller.locator(".thread").filter({ hasText: item }).click();
   await seller.getByText("Tomorrow works for me").waitFor();
   assert(
     await seller.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
-  await button(seller, "Close");
+  await fill(seller, "body", "Confirmed");
+  await button(seller, "Send and close");
+  await seller.getByText("Message sent.").waitFor();
+  await seller.locator("dialog").waitFor({ state: "detached" });
+  await buyer.getByText("Confirmed", { exact: true }).waitFor();
+
+  await seller.getByRole("button", { name: "Messages, 0 unread" }).waitFor();
   await button(seller, "Sign out");
   await seller.getByRole("button", { name: "Sign in", exact: true }).waitFor();
   assert.deepEqual(errors, []);

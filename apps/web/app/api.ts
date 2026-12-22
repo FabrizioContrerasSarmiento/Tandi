@@ -15,6 +15,9 @@ export type RequestItem = {
   location: string;
   category: keyof typeof icons;
   budget: number;
+  mode: "strict" | "hidden" | "flexible";
+  buyer: string;
+  photoCount: number;
   condition: string;
   state: "open" | "cancelled" | "accepted";
   count: number;
@@ -26,6 +29,8 @@ export type List = { items: RequestItem[]; more: boolean };
 export type Offer = {
   id: number;
   seller: string;
+  photoCount: number;
+  revision: number;
   price: number;
   terms: string;
   accepted: boolean;

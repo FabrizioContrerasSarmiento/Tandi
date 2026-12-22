@@ -11,6 +11,7 @@ import (
 )
 
 type requestInput struct {
+	Mode        string `json:"mode"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Location    string `json:"location"`
@@ -20,19 +21,23 @@ type requestInput struct {
 }
 type listing struct {
 	requestInput
-	ID      int64  `json:"id"`
-	Mine    bool   `json:"mine"`
-	Offered bool   `json:"offered"`
-	Count   int    `json:"count"`
-	State   string `json:"state"`
-	Won     bool   `json:"won"`
+	Buyer      string `json:"buyer"`
+	PhotoCount int    `json:"photoCount"`
+	ID         int64  `json:"id"`
+	Mine       bool   `json:"mine"`
+	Offered    bool   `json:"offered"`
+	Count      int    `json:"count"`
+	State      string `json:"state"`
+	Won        bool   `json:"won"`
 }
 type offer struct {
-	ID       int64  `json:"id"`
-	Seller   string `json:"seller"`
-	Price    int64  `json:"price"`
-	Terms    string `json:"terms"`
-	Accepted bool   `json:"accepted"`
+	ID         int64  `json:"id"`
+	Seller     string `json:"seller"`
+	Price      int64  `json:"price"`
+	Terms      string `json:"terms"`
+	PhotoCount int    `json:"photoCount"`
+	Revision   int64  `json:"revision"`
+	Accepted   bool   `json:"accepted"`
 }
 
 func valid(s string, max int) bool {
@@ -47,9 +52,22 @@ func requestID(r *http.Request) (int64, error) {
 }
 
 func (a *app) create(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
-	var in requestInput
+	var in struct {
+		requestInput
+		Photos [][]byte
+	}
 	if decode(r, &in) != nil {
 		return nil, invalid
+	}
+	if in.Mode == "" {
+		in.Mode = "strict"
+	}
+	if in.Mode != "strict" && in.Mode != "flexible" && in.Mode != "hidden" {
+		return nil, invalid
+	}
+	photos, err := normalizePhotos(in.Photos)
+	if err != nil {
+		return nil, err
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Description = strings.TrimSpace(in.Description)
@@ -71,26 +89,31 @@ func (a *app) create(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 		return nil, invalid
 	}
 	var id int64
-	e := a.db.QueryRow(r.Context(), `INSERT INTO requests(buyer,title,description,location,category,condition,budget)
- VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, uid, in.Title, in.Description, in.Location, in.Category, in.Condition, in.Budget).Scan(&id)
+	e := a.db.QueryRow(r.Context(), `INSERT INTO requests(buyer,title,description,location,category,condition,budget,mode,photos)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, uid, in.Title, in.Description, in.Location, in.Category, in.Condition, in.Budget, in.Mode, photos).Scan(&id)
 	return map[string]int64{"id": id}, e
 }
 
 // Public listings include counts only. The buyer sees every quote in details.
 // A seller sees only their own quote, even after an order has been created.
-const listingSQL = `SELECT r.id,r.title,r.description,r.location,r.category,r.condition,r.budget,
+const listingSQL = `SELECT r.id,r.title,r.description,r.location,r.category,r.condition,CASE WHEN r.mode='hidden' AND r.buyer<>$1 THEN NULL ELSE r.budget END AS visible_budget,
+ r.mode,u.name,cardinality(r.photos),
  r.buyer=$1, mine.id IS NOT NULL,(SELECT count(*) FROM offers WHERE request_id=r.id) AS offer_count,
  CASE WHEN o.id IS NOT NULL THEN 'accepted' WHEN r.cancelled THEN 'cancelled' ELSE 'open' END,
  COALESCE(o.offer_id=mine.id,false)
- FROM requests r LEFT JOIN orders o ON o.request_id=r.id
+ FROM requests r JOIN users u ON u.id=r.buyer LEFT JOIN orders o ON o.request_id=r.id
  LEFT JOIN offers mine ON mine.request_id=r.id AND mine.seller=$1 `
 
 func scanListing(row pgx.Row) (listing, error) {
 	var l listing
-	e := row.Scan(&l.ID, &l.Title, &l.Description, &l.Location, &l.Category, &l.Condition, &l.Budget,
+	var budget *int64
+	e := row.Scan(&l.ID, &l.Title, &l.Description, &l.Location, &l.Category, &l.Condition, &budget, &l.Mode, &l.Buyer, &l.PhotoCount,
 		&l.Mine, &l.Offered, &l.Count, &l.State, &l.Won)
 	if errors.Is(e, pgx.ErrNoRows) {
 		e = missing
+	}
+	if budget != nil {
+		l.Budget = *budget
 	}
 	return l, e
 }
@@ -113,9 +136,9 @@ func (a *app) list(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	order := "r.id DESC"
 	switch q.Get("sort") {
 	case "low":
-		order = "r.budget,r.id DESC"
+		order = "visible_budget NULLS LAST,r.id DESC"
 	case "high":
-		order = "r.budget DESC,r.id DESC"
+		order = "visible_budget DESC NULLS LAST,r.id DESC"
 	case "offers":
 		order = "offer_count DESC,r.id DESC"
 	}
@@ -160,7 +183,7 @@ func (a *app) details(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	rows, e := tx.Query(ctx, `SELECT f.id,u.name,f.price,f.terms,o.id IS NOT NULL FROM offers f
+	rows, e := tx.Query(ctx, `SELECT f.id,u.name,f.price,f.terms,cardinality(f.photos),f.revision,o.id IS NOT NULL FROM offers f
  JOIN users u ON u.id=f.seller LEFT JOIN orders o ON o.offer_id=f.id
  WHERE f.request_id=$1 AND ($2 OR f.seller=$3) ORDER BY f.price,f.id`, id, l.Mine, uid)
 	if e != nil {

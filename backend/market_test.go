@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -145,6 +148,40 @@ func TestMarketplace(t *testing.T) {
 	for _, p := range []string{"requests?scope=buying&q=laptop", "requests?scope=selling", "requests?sort=offers", "requests?category=Electronics"} {
 		check(call(buyer, p, ""), 200)
 	}
+	check(call(nil, "inbox", ""), 401)
+	check(call(users[loser.idx+1], "requests/1/read", `{"through":1}`), 200)
+	if !strings.Contains(check(call(buyer, "inbox", ""), 200), `"count":1`) || strings.Contains(check(call(users[loser.idx+1], "inbox", ""), 200), "Laptop") {
+		t.Fatal("unread visibility")
+	}
+	check(call(buyer, "requests/1/read", `{"through":1}`), 200)
+	if strings.Contains(check(call(buyer, "inbox", ""), 200), "Laptop") {
+		t.Fatal("still unread")
+	}
+	check(call(buyer, "requests", req[:len(req)-1]+`,"mode":"hidden"}`), 200)
+	for _, viewer := range []*http.Cookie{nil, s1} {
+		if strings.Contains(check(call(viewer, "requests/3", ""), 200), "50000") {
+			t.Fatal("hidden budget leaked")
+		}
+	}
+	check(call(s1, "requests/3/offers", `{"price":51000,"terms":"Ready"}`), 200)
+	check(call(buyer, "requests", req[:len(req)-1]+`,"mode":"flexible"}`), 200)
+	check(call(s1, "requests/4/offers", `{"price":51000,"terms":"Ready"}`), 200)
+	check(call(s1, "requests/4/offers", `{"price":51000,"terms":"Ready","photos":["ZmFrZQ=="]}`), 400)
+	var photo bytes.Buffer
+	if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"price": 51000, "terms": "Ready", "photos": [][]byte{photo.Bytes()}})
+	var changed struct{ ID int64 }
+	if err := json.Unmarshal([]byte(check(call(s1, "requests/4/offers", string(payload)), 200)), &changed); err != nil {
+		t.Fatal(err)
+	}
+	photoPath := fmt.Sprintf("offers/%d/photos/1", changed.ID)
+	check(call(nil, photoPath, ""), 401)
+	check(call(s2, photoPath, ""), 404)
+	check(call(buyer, photoPath, ""), 200)
+	check(call(s1, photoPath, ""), 200)
+	check(call(buyer, "requests/4/accept", fmt.Sprintf(`{"offerId":%d,"price":51000,"terms":"Ready","revision":0}`, changed.ID)), 409)
 	var count int
 	if e = pool.QueryRow(ctx, "SELECT count(*) FROM orders").Scan(&count); e != nil || count != 1 {
 		t.Fatal(count, e)
