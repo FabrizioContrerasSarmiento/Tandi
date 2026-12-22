@@ -1,0 +1,189 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type requestInput struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Location    string `json:"location"`
+	Category    string `json:"category"`
+	Condition   string `json:"condition"`
+	Budget      int64  `json:"budget"` // USD cents
+}
+type listing struct {
+	requestInput
+	ID      int64  `json:"id"`
+	Mine    bool   `json:"mine"`
+	Offered bool   `json:"offered"`
+	Count   int    `json:"count"`
+	State   string `json:"state"`
+	Won     bool   `json:"won"`
+}
+type offer struct {
+	ID       int64  `json:"id"`
+	Seller   string `json:"seller"`
+	Price    int64  `json:"price"`
+	Terms    string `json:"terms"`
+	Accepted bool   `json:"accepted"`
+}
+
+func valid(s string, max int) bool {
+	return strings.TrimSpace(s) != "" && !strings.ContainsRune(s, 0) && utf8.RuneCountInString(s) <= max
+}
+func requestID(r *http.Request) (int64, error) {
+	id, e := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if e != nil || id < 1 {
+		return 0, invalid
+	}
+	return id, nil
+}
+
+func (a *app) create(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
+	var in requestInput
+	if decode(r, &in) != nil {
+		return nil, invalid
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Description = strings.TrimSpace(in.Description)
+	in.Location = strings.TrimSpace(in.Location)
+	if !valid(in.Title, 100) || !valid(in.Description, 500) || !valid(in.Location, 80) || in.Budget < 1 || in.Budget > 100000000 {
+		return nil, invalid
+	}
+	switch in.Category {
+	case "Electronics", "Home & living", "Vehicles", "Services", "Sports", "Other":
+	default:
+		return nil, invalid
+	}
+	switch in.Condition {
+	case "New or used", "New", "Used", "Service":
+	default:
+		return nil, invalid
+	}
+	if (in.Category == "Services") != (in.Condition == "Service") {
+		return nil, invalid
+	}
+	var id int64
+	e := a.db.QueryRow(r.Context(), `INSERT INTO requests(buyer,title,description,location,category,condition,budget)
+ VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, uid, in.Title, in.Description, in.Location, in.Category, in.Condition, in.Budget).Scan(&id)
+	return map[string]int64{"id": id}, e
+}
+
+// Public listings include counts only. The buyer sees every quote in details.
+// A seller sees only their own quote, even after an order has been created.
+const listingSQL = `SELECT r.id,r.title,r.description,r.location,r.category,r.condition,r.budget,
+ r.buyer=$1, mine.id IS NOT NULL,(SELECT count(*) FROM offers WHERE request_id=r.id) AS offer_count,
+ CASE WHEN o.id IS NOT NULL THEN 'accepted' WHEN r.cancelled THEN 'cancelled' ELSE 'open' END,
+ COALESCE(o.offer_id=mine.id,false)
+ FROM requests r LEFT JOIN orders o ON o.request_id=r.id
+ LEFT JOIN offers mine ON mine.request_id=r.id AND mine.seller=$1 `
+
+func scanListing(row pgx.Row) (listing, error) {
+	var l listing
+	e := row.Scan(&l.ID, &l.Title, &l.Description, &l.Location, &l.Category, &l.Condition, &l.Budget,
+		&l.Mine, &l.Offered, &l.Count, &l.State, &l.Won)
+	if errors.Is(e, pgx.ErrNoRows) {
+		e = missing
+	}
+	return l, e
+}
+func (a *app) list(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
+	q := r.URL.Query()
+	scope := q.Get("scope")
+	filter := "o.id IS NULL AND NOT r.cancelled"
+	if scope == "buying" || scope == "selling" {
+		if uid == 0 {
+			return nil, problem{401, "Sign in to see your activity."}
+		}
+		if scope == "buying" {
+			filter = "r.buyer=$1"
+		} else {
+			filter = "mine.id IS NOT NULL"
+		}
+	} else if scope != "" {
+		return nil, invalid
+	}
+	order := "r.id DESC"
+	switch q.Get("sort") {
+	case "low":
+		order = "r.budget,r.id DESC"
+	case "high":
+		order = "r.budget DESC,r.id DESC"
+	case "offers":
+		order = "offer_count DESC,r.id DESC"
+	}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 || offset > 1000000 || len(q.Get("q")) > 400 {
+		return nil, invalid
+	}
+	rows, e := a.db.Query(r.Context(), listingSQL+" WHERE "+filter+`
+ AND ($2='' OR r.category=$2)
+ AND strpos(lower(r.title||' '||r.description||' '||r.location),lower($3))>0
+ ORDER BY `+order+" LIMIT 13 OFFSET $4", uid, q.Get("category"), strings.TrimSpace(q.Get("q")), offset)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	items := []listing{}
+	for rows.Next() {
+		l, e := scanListing(rows)
+		if e != nil {
+			return nil, e
+		}
+		items = append(items, l)
+	}
+	more := len(items) > 12
+	if more {
+		items = items[:12]
+	}
+	return map[string]any{"items": items, "more": more}, rows.Err()
+}
+func (a *app) details(r *http.Request, _ *http.Cookie, uid int64) (any, error) {
+	id, e := requestID(r)
+	if e != nil {
+		return nil, e
+	}
+	ctx := r.Context()
+	tx, e := a.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback(ctx)
+	l, e := scanListing(tx.QueryRow(ctx, listingSQL+" WHERE r.id=$2", uid, id))
+	if e != nil {
+		return nil, e
+	}
+	rows, e := tx.Query(ctx, `SELECT f.id,u.name,f.price,f.terms,o.id IS NOT NULL FROM offers f
+ JOIN users u ON u.id=f.seller LEFT JOIN orders o ON o.offer_id=f.id
+ WHERE f.request_id=$1 AND ($2 OR f.seller=$3) ORDER BY f.price,f.id`, id, l.Mine, uid)
+	if e != nil {
+		return nil, e
+	}
+	offers, e := pgx.CollectRows(rows, pgx.RowToStructByPos[offer])
+	if e != nil {
+		return nil, e
+	}
+	var orderID int64
+	messages := []message{}
+	if l.State == "accepted" && (l.Mine || l.Won) {
+		if e = tx.QueryRow(ctx, "SELECT id FROM orders WHERE request_id=$1", id).Scan(&orderID); e != nil {
+			return nil, e
+		}
+		rows, e = tx.Query(ctx, `SELECT m.id,u.name,m.body,m.author=$2,m.created_at FROM messages m JOIN users u ON u.id=m.author WHERE m.order_id=$1 ORDER BY m.id DESC LIMIT 100`, orderID, uid)
+		if e != nil {
+			return nil, e
+		}
+		messages, e = pgx.CollectRows(rows, pgx.RowToStructByPos[message])
+		if e != nil {
+			return nil, e
+		}
+	}
+	return map[string]any{"request": l, "offers": offers, "messages": messages, "orderId": orderID}, tx.Commit(ctx)
+}

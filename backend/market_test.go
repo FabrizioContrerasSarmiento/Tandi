@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestValidation(t *testing.T) {
+	for _, s := range []string{"", "   ", "hello\x00", "ééé"} {
+		if valid(s, 2) {
+			t.Errorf("unexpected valid %q", s)
+		}
+	}
+	if !valid("ñó", 2) {
+		t.Error("count characters, not bytes")
+	}
+	for _, body := range []string{`{"price":9.9}`, `{"extra":1}`, `{}{}`} {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		if decode(r, &struct{ Price int64 }{}) == nil {
+			t.Errorf("unexpected valid %q", body)
+		}
+	}
+}
+
+// Every run uses an isolated schema, including when multiple tests share a database.
+func TestMarketplace(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set TEST_DATABASE_URL to run the integration test")
+	}
+	ctx := context.Background()
+	db, e := pgxpool.New(ctx, url)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	name := fmt.Sprintf("test_%d", time.Now().UnixNano())
+	if _, e = db.Exec(ctx, "CREATE SCHEMA "+name); e != nil {
+		t.Fatal(e)
+	}
+	defer db.Exec(ctx, "DROP SCHEMA "+name+" CASCADE")
+	cfg := db.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = name
+	pool, e := pgxpool.NewWithConfig(ctx, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Close()
+	for range 2 {
+		if _, e = pool.Exec(ctx, schema); e != nil {
+			t.Fatal(e)
+		}
+	}
+	const origin = "http://localhost:3000"
+	h := (&app{pool, origin, make(chan struct{}, 4)}).routes()
+	call := func(c *http.Cookie, path, body string) *httptest.ResponseRecorder {
+		method := "POST"
+		if body == "" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "/api/"+path, strings.NewReader(body))
+		if c != nil {
+			r.AddCookie(c)
+		}
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-Tandi", "1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	check := func(w *httptest.ResponseRecorder, status int) string {
+		t.Helper()
+		if w.Code != status {
+			t.Fatalf("want %d got %d %s", status, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	credentials := func(i int) string {
+		return fmt.Sprintf(`{"name":"User %d","email":"u%d@example.com","password":"test password 24"}`, i, i)
+	}
+	var users []*http.Cookie
+	for i := range 3 {
+		w := call(nil, "register", credentials(i))
+		check(w, 200)
+		users = append(users, w.Result().Cookies()[0])
+	}
+	buyer, s1, s2 := users[0], users[1], users[2]
+	check(call(nil, "register", credentials(0)), 409)
+	check(call(buyer, "logout", "{}"), 200)
+	check(call(buyer, "requests", "{}"), 401)
+	login := call(nil, "login", credentials(0))
+	check(login, 200)
+	buyer = login.Result().Cookies()[0]
+	const req = `{"title":"Laptop","category":"Electronics","condition":"New","location":"CABA","description":"Lightweight laptop","budget":50000}`
+	check(call(buyer, "requests", req), 200)
+	check(call(buyer, "requests", req), 200)
+	check(call(s1, "requests/2/cancel", "{}"), 403)
+	check(call(buyer, "requests/2/cancel", "{}"), 200)
+	const bid = `{"price":40000,"terms":"Ready today"}`
+	check(call(s1, "requests/2/offers", bid), 409)
+	check(call(buyer, "requests/1/offers", bid), 403)
+	check(call(s1, "requests/1/offers", `{"price":51000,"terms":"Ready"}`), 400)
+	check(call(s1, "requests/1/offers", bid), 200)
+	check(call(s2, "requests/1/offers", bid), 200)
+	check(call(s1, "requests/1/offers", `{"price":39000,"terms":"Next week"}`), 200)
+	if strings.Contains(check(call(nil, "requests/1", ""), 200), "Next week") || strings.Contains(check(call(s2, "requests/1", ""), 200), "Next week") {
+		t.Fatal("leaked quote")
+	}
+	var data struct{ Offers []offer }
+	if e = json.Unmarshal([]byte(check(call(buyer, "requests/1", ""), 200)), &data); e != nil || len(data.Offers) != 2 {
+		t.Fatal("wrong quote count", e)
+	}
+	check(call(buyer, "requests/1/accept", `{"offerId":1,"price":40000,"terms":"Ready today"}`), 409)
+	decisions := []string{`{"offerId":1,"price":39000,"terms":"Next week"}`, `{"offerId":2,"price":40000,"terms":"Ready today"}`}
+	check(call(s2, "requests/1/accept", decisions[0]), 403)
+	type result struct{ idx, status int }
+	results := make(chan result, 2)
+	for i, d := range decisions {
+		go func() { results <- result{i, call(buyer, "requests/1/accept", d).Code} }()
+	}
+	winner, loser := <-results, <-results
+	if winner.status != 200 {
+		winner, loser = loser, winner
+	}
+	if winner.status != 200 || loser.status != 409 {
+		t.Fatal(winner, loser)
+	}
+	check(call(buyer, "requests/1/accept", decisions[winner.idx]), 200)
+	check(call(s1, "requests/1/offers", bid), 409)
+	check(call(buyer, "requests/1/cancel", "{}"), 409)
+	check(call(users[winner.idx+1], "requests/1/messages", `{"body":"Private text"}`), 200)
+	check(call(users[loser.idx+1], "requests/1/messages", `{"body":"Private text"}`), 403)
+	if strings.Contains(check(call(users[loser.idx+1], "requests/1", ""), 200), "Private text") || !strings.Contains(check(call(buyer, "requests/1", ""), 200), "Private text") {
+		t.Fatal("chat isolation")
+	}
+	for _, p := range []string{"requests?scope=buying&q=laptop", "requests?scope=selling", "requests?sort=offers", "requests?category=Electronics"} {
+		check(call(buyer, p, ""), 200)
+	}
+	var count int
+	if e = pool.QueryRow(ctx, "SELECT count(*) FROM orders").Scan(&count); e != nil || count != 1 {
+		t.Fatal(count, e)
+	}
+}
